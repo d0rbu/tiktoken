@@ -749,6 +749,15 @@ impl CoreBPE {
         Ok((TiktokenBuffer::new(tokens).into_py_any(py)?, ends))
     }
 
+    fn _prepare_reflection_source_memo(
+        &self,
+        py: Python,
+        directory: std::path::PathBuf,
+        allowed_special: HashSet<String>,
+    ) -> bool {
+        py.detach(|| self.prepare_reflection_source_memo(&directory, allowed_special))
+    }
+
     fn _encode_reflection_fragments(
         &self,
         py: Python,
