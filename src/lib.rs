@@ -364,6 +364,8 @@ pub struct CoreBPE {
     decoder: HashMap<Rank, Vec<u8>>,
     special_tokens_decoder: HashMap<Rank, Vec<u8>>,
     exact_target_decoder: bool,
+    #[cfg(any(feature = "python", test))]
+    reflection_source_memo: std::sync::OnceLock<rmcp_reflection::ReflectionSourceMemo>,
     regex_tls: Vec<Regex>,
     regular_regex_tls: Option<Vec<rmcp_regex::RegularRegex>>,
     special_regex_tls: Vec<Regex>,
@@ -1149,6 +1151,8 @@ impl CoreBPE {
             decoder,
             special_tokens_decoder,
             exact_target_decoder,
+            #[cfg(any(feature = "python", test))]
+            reflection_source_memo: std::sync::OnceLock::new(),
             regex_tls: (0..MAX_NUM_THREADS).map(|_| regex.clone()).collect(),
             regular_regex_tls: regular_regex
                 .map(|regex| (0..MAX_NUM_THREADS).map(|_| regex.clone()).collect()),

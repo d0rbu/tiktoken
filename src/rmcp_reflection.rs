@@ -5,6 +5,10 @@ use std::collections::HashSet;
 
 use super::{CoreBPE, EncodeError, HashMap, Rank};
 
+#[path = "rmcp_reflection_source_memo.rs"]
+mod source_memo;
+pub(crate) use source_memo::ReflectionSourceMemo;
+
 pub(crate) struct ReflectedEncoding {
     pub(crate) source: Vec<Rank>,
     pub(crate) physical: Vec<Rank>,
@@ -70,6 +74,19 @@ fn char_point_byte(text: &str, point: usize) -> Option<usize> {
 }
 
 impl CoreBPE {
+    #[cfg(feature = "python")]
+    pub(crate) fn prepare_reflection_source_memo(
+        &self,
+        root: &std::path::Path,
+        allowed_special: HashSet<String>,
+    ) -> bool {
+        if self.reflection_source_memo.get().is_some() {
+            return false;
+        }
+        ReflectionSourceMemo::reserve(root, allowed_special)
+            .is_some_and(|memo| self.reflection_source_memo.set(memo).is_ok())
+    }
+
     fn append_reflection_fragment<'a>(
         &'a self,
         text: &'a str,
@@ -181,29 +198,40 @@ impl CoreBPE {
             plans.push(sharing);
             start = end;
         }
-        let mut ranks = Vec::with_capacity(anchors.len());
-        let mut tokens = Vec::new();
+        let memo = self.reflection_source_memo.get().and_then(|owner| {
+            owner.slot(rendered.len(), text, &anchors, allowed)
+        });
         let mut parts = Vec::new();
         let mut reused = HashMap::default();
-        self.encode_into_workspace::<false, _>(
-            text,
-            allowed,
-            &mut parts,
-            &mut reused,
-            &mut tokens,
-            |byte, rank| {
-                while anchors.get(ranks.len()) == Some(&byte) {
-                    ranks.push(rank);
-                }
-            },
-        )?;
+        let (mut tokens, ranks) = if let Some(hit) = memo.as_ref().and_then(|slot| slot.get(text, &anchors)) {
+            hit
+        } else {
+            let mut tokens = Vec::new();
+            let mut ranks = Vec::with_capacity(anchors.len());
+            self.encode_into_workspace::<false, _>(
+                text,
+                allowed,
+                &mut parts,
+                &mut reused,
+                &mut tokens,
+                |byte, rank| {
+                    while anchors.get(ranks.len()) == Some(&byte) {
+                        ranks.push(rank);
+                    }
+                },
+            )?;
+            while anchors.get(ranks.len()) == Some(&text.len()) {
+                ranks.push(tokens.len());
+            }
+            if ranks.len() != anchors.len() {
+                return Ok(None);
+            }
+            if let Some(slot) = memo {
+                slot.insert(text, &anchors, &tokens, &ranks);
+            }
+            (tokens, ranks)
+        };
         let source_count = tokens.len();
-        while anchors.get(ranks.len()) == Some(&text.len()) {
-            ranks.push(source_count);
-        }
-        if ranks.len() != anchors.len() {
-            return Ok(None);
-        }
         let direct_byte = allowed.iter().all(|special| special.len() > 1);
         let mut ends = Vec::with_capacity(which.len());
         for (bounds, index) in byte_points.windows(2).zip(which) {
