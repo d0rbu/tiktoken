@@ -70,26 +70,26 @@ fn header_word(bytes: &[u8], offset: usize) -> Option<usize> {
     usize::try_from(u64::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?)).ok()
 }
 
-fn decode(
+fn payload_bytes(text_bytes: usize, anchors: usize, tokens: usize) -> Option<usize> {
+    text_bytes
+        .checked_add(anchors.checked_mul(16)?)?
+        .checked_add(tokens.checked_mul(4)?)
+}
+
+fn decode_payload(
     bytes: &[u8],
     text: &str,
     anchors: &[usize],
+    count: usize,
 ) -> Option<(Vec<Rank>, Vec<usize>)> {
-    if header_word(bytes, 0)? != text.len() || header_word(bytes, 8)? != anchors.len() {
-        return None;
-    }
-    let anchor_start = HEADER_BYTES.checked_add(text.len())?;
-    if bytes.get(HEADER_BYTES..anchor_start)? != text.as_bytes() {
+    let anchor_start = text.len();
+    if bytes.get(..anchor_start)? != text.as_bytes() {
         return None;
     }
     let anchor_width = 8usize.checked_mul(anchors.len())?;
     let rank_start = anchor_start.checked_add(anchor_width)?;
     let token_start = rank_start.checked_add(anchor_width)?;
     let words = bytes.get(token_start..)?.chunks_exact(4);
-    let count = header_word(bytes, 16)?;
-    if !words.remainder().is_empty() || words.len() != count {
-        return None;
-    }
     let mut ranks = Vec::with_capacity(anchors.len());
     for (index, &anchor) in anchors.iter().enumerate() {
         if header_word(bytes, anchor_start + index * 8)? != anchor {
@@ -107,20 +107,30 @@ fn decode(
 
 impl SourceMemoSlot {
     pub(super) fn get(&self, text: &str, anchors: &[usize]) -> Option<(Vec<Rank>, Vec<usize>)> {
-        let mut buffer = Vec::new();
-        File::open(&self.path).ok()?.take((self.capacity + 1) as u64)
-            .read_to_end(&mut buffer).ok()?;
-        if buffer.len() > self.capacity {
+        let mut file = File::open(&self.path).ok()?;
+        let mut header = [0; HEADER_BYTES];
+        file.read_exact(&mut header).ok()?;
+        if header_word(&header, 0)? != text.len() || header_word(&header, 8)? != anchors.len() {
             return None;
         }
-        decode(&buffer, text, anchors)
+        let count = header_word(&header, 16)?;
+        let expected = payload_bytes(text.len(), anchors.len(), count)?;
+        if expected.checked_add(HEADER_BYTES)? > self.capacity {
+            return None;
+        }
+
+        let bound = expected + 1;
+        let mut buffer = Vec::with_capacity(bound);
+        file.take(bound as u64).read_to_end(&mut buffer).ok()?;
+        if buffer.len() != expected {
+            return None;
+        }
+        decode_payload(&buffer, text, anchors, count)
     }
 
     pub(super) fn insert(&self, text: &str, anchors: &[usize], tokens: &[Rank], ranks: &[usize]) {
-        let capacity = HEADER_BYTES
-            .checked_add(text.len())
-            .and_then(|size| size.checked_add(anchors.len().checked_mul(16)?))
-            .and_then(|size| size.checked_add(tokens.len().checked_mul(4)?));
+        let capacity = payload_bytes(text.len(), anchors.len(), tokens.len())
+            .and_then(|bytes| bytes.checked_add(HEADER_BYTES));
         let Some(capacity) = capacity.filter(|&width| width <= self.capacity) else {
             return;
         };
@@ -206,6 +216,33 @@ mod tests {
         fs::remove_file(pending).unwrap();
         slot.insert(text, &anchors, &[34, 27], &ranks);
         assert_eq!(slot.get(text, &anchors), Some((vec![34, 27], ranks.into())));
+    }
+
+    #[test]
+    fn wrong_or_incomplete_layout_never_decodes() {
+        let scratch = Scratch::new();
+        let memo = ReflectionSourceMemo::reserve(&scratch.0, HashSet::new()).unwrap();
+        let text = "Hello 藍";
+        let anchors = [0, 2, text.len()];
+        let ranks = [0, 1, 2];
+        let slot = memo.slot(MIN_RENDERED_BYTES, text, &anchors, &HashSet::new()).unwrap();
+        slot.insert(text, &anchors, &[17, Rank::MAX], &ranks);
+        let original = fs::read(&slot.path).unwrap();
+
+        fs::write(&slot.path, &original[..HEADER_BYTES - 1]).unwrap();
+        assert_eq!(slot.get(text, &anchors), None);
+        fs::write(&slot.path, &original[..original.len() - 1]).unwrap();
+        assert_eq!(slot.get(text, &anchors), None);
+
+        let mut overlong = original.clone();
+        overlong.push(0);
+        fs::write(&slot.path, &overlong).unwrap();
+        assert_eq!(slot.get(text, &anchors), None);
+
+        let mut bogus = original;
+        bogus[16..HEADER_BYTES].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&slot.path, &bogus).unwrap();
+        assert_eq!(slot.get(text, &anchors), None);
     }
 
     #[test]
