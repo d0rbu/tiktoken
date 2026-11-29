@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from struct import iter_unpack
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -41,9 +42,11 @@ def expected(
 )
 def test_offsets_and_ids(text: str, allowed: frozenset[str]) -> None:
     core, decoder = model()
-    assert core._encode_with_character_offsets(text, allowed) == expected(
-        core, decoder, text, allowed
-    )
+    ids, spans = expected(core, decoder, text, allowed)
+    assert core._encode_with_character_offsets(text, allowed) == (ids, spans)
+    offset_buffer = core._encode_character_offset_buffer(text, allowed)
+    assert isinstance(offset_buffer, bytes)
+    assert list(iter_unpack("@NN", offset_buffer)) == spans
 
 
 @settings(max_examples=300, deadline=None)
@@ -53,9 +56,9 @@ def test_offsets_and_ids(text: str, allowed: frozenset[str]) -> None:
 )
 def test_unicode_property(text: str, allowed: set[str]) -> None:
     core, decoder = model()
-    assert core._encode_with_character_offsets(text, allowed) == expected(
-        core, decoder, text, allowed
-    )
+    ids, spans = expected(core, decoder, text, allowed)
+    assert core._encode_with_character_offsets(text, allowed) == (ids, spans)
+    assert list(iter_unpack("@NN", core._encode_character_offset_buffer(text, allowed))) == spans
 
 
 @pytest.mark.parametrize("bad", ["\ud800", "\udfff", 7, b"abc", None])
@@ -65,6 +68,8 @@ def test_argument_failures_preserved(bad: str | int | bytes | None) -> None:
         core.encode(bad, frozenset())
     with pytest.raises(type(scalar.value)):
         core._encode_with_character_offsets(bad, frozenset())
+    with pytest.raises(type(scalar.value)):
+        core._encode_character_offset_buffer(bad, frozenset())
     assert core._encode_with_character_offsets("abc", frozenset()) == ([257], [(0, 3)])
 
 
@@ -76,4 +81,11 @@ def test_shared_model_independent_calls() -> None:
         actual = list(
             pool.map(lambda text: core._encode_with_character_offsets(text, allowed), inputs)
         )
-    assert actual == [expected(core, decoder, text, allowed) for text in inputs]
+        buffers = list(
+            pool.map(lambda text: core._encode_character_offset_buffer(text, allowed), inputs)
+        )
+    all_expected = [expected(core, decoder, text, allowed) for text in inputs]
+    assert actual == all_expected
+    assert [list(iter_unpack("@NN", buffer)) for buffer in buffers] == [
+        spans for _, spans in all_expected
+    ]
