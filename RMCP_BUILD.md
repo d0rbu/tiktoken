@@ -1,3 +1,16 @@
+## Compact character offsets for named prefix windows
+
+The private buffer entry point applies the existing BPE and Unicode span
+projection and returns immutable interleaved start and end coordinates as
+native-size, native-endian unsigned integers. The caller owns the bytes
+and consumes them in the same process. Token IDs and Python span objects
+are omitted from the return value. The existing list API remains available.
+
+The RMCP pilot and fixed 16-pair comparison exercised the matching
+staircase planner on 1,990 documents and 20,027 requests. The combined
+route ran in 16.13 seconds versus 22.44 seconds geometric mean wall
+on the tested host. All published output bytes matched.
+
 ## Reuse original token interiors in reflected preparation
 
 The private reflection encoder accepts rendered character coordinates and

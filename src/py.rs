@@ -515,6 +515,34 @@ impl CoreBPE {
         })
     }
 
+    #[pyo3(name = "_encode_character_offset_buffer")]
+    fn py_encode_character_offset_buffer(
+        &self,
+        py: Python,
+        text: &str,
+        allowed_special: HashSet<PyBackedStr>,
+    ) -> PyResult<Py<PyBytes>> {
+        let offsets = py.detach(|| {
+            let allowed: HashSet<&str> = allowed_special.iter().map(|s| s.as_ref()).collect();
+            self.encode_with_character_offsets(text, &allowed)
+                .map(|(_, offsets)| offsets)
+                .map_err(|error| PyErr::new::<exceptions::PyValueError, _>(error.message))
+        })?;
+        let pair_bytes = 2 * std::mem::size_of::<usize>();
+        let size = offsets.len().checked_mul(pair_bytes).ok_or_else(|| {
+            PyErr::new::<exceptions::PyOverflowError, _>("character offset buffer is too large")
+        })?;
+        let buffer = PyBytes::new_with(py, size, |bytes| {
+            for (pair, (start, end)) in bytes.chunks_exact_mut(pair_bytes).zip(offsets) {
+                let (left, right) = pair.split_at_mut(pair_bytes / 2);
+                left.copy_from_slice(&start.to_ne_bytes());
+                right.copy_from_slice(&end.to_ne_bytes());
+            }
+            Ok(())
+        })?;
+        Ok(buffer.unbind())
+    }
+
     #[pyo3(name = "_encode_with_character_offsets_prefixes")]
     fn py_encode_with_character_offsets_prefixes(
         &self,
